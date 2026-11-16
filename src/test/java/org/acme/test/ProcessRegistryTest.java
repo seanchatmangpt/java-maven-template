@@ -1,7 +1,6 @@
 package org.acme.test;
 
 import static org.awaitility.Awaitility.await;
-
 import java.time.Duration;
 import org.acme.Proc;
 import org.acme.ProcessRegistry;
@@ -9,6 +8,7 @@ import org.assertj.core.api.WithAssertions;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.parallel.ResourceLock;
 
 /**
  * Verifies OTP process-registry semantics in Java 26.
@@ -24,6 +24,7 @@ import org.junit.jupiter.api.Timeout;
  * </ol>
  */
 @Timeout(10)
+@ResourceLock("org.acme.ProcessRegistry")
 class ProcessRegistryTest implements WithAssertions {
 
     sealed interface Msg permits Msg.Ping, Msg.Crash {

@@ -17,6 +17,9 @@ import org.acme.dogfood.core.PatternMatchingPatterns;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -40,6 +43,8 @@ import java.util.stream.IntStream;
  * <p>All tests use virtual threads to match the project's concurrency model.
  */
 @DisplayName("Pattern Generator — Concurrency Stress Tests")
+@Execution(ExecutionMode.SAME_THREAD)
+@ResourceLock("org.acme.ProcessRegistry")
 class PatternStressTest {
 
     private static final Random RNG = new Random(42);

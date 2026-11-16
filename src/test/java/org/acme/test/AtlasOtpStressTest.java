@@ -41,6 +41,9 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 
 /**
  * McLaren Atlas F1 telemetry — OTP stress tests at 1 million virtual threads.
@@ -71,6 +74,8 @@ import org.junit.jupiter.api.Timeout;
 @DisplayName("McLaren Atlas — OTP 1 M virtual-thread stress")
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 @Timeout(value = 300, unit = TimeUnit.SECONDS)
+@Execution(ExecutionMode.SAME_THREAD)
+@ResourceLock("org.acme.ProcessRegistry")
 class AtlasOtpStressTest implements WithAssertions {
 
     // ── Concurrency constants ────────────────────────────────────────────────

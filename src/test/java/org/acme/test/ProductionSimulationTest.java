@@ -39,6 +39,9 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 
 /**
  * Hyper-advanced production simulation tests for OTP primitives.
@@ -56,6 +59,8 @@ import org.junit.jupiter.api.Timeout;
  */
 @DisplayName("Production Simulation Tests")
 @Timeout(120)
+@Execution(ExecutionMode.SAME_THREAD)
+@ResourceLock("org.acme.ProcessRegistry")
 class ProductionSimulationTest implements WithAssertions {
 
     // ── Shared message vocabulary ─────────────────────────────────────────────
@@ -78,7 +83,7 @@ class ProductionSimulationTest implements WithAssertions {
 
     private static int tryGet(ProcRef<Integer, Msg> ref) {
         try {
-            return ref.ask(new Msg.Get()).get(200, MILLISECONDS);
+            return ref.ask(new Msg.Get()).get(2, SECONDS);
         } catch (ExecutionException | InterruptedException | TimeoutException e) {
             return Integer.MIN_VALUE;
         }

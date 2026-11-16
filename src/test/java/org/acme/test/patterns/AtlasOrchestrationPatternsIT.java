@@ -93,7 +93,7 @@ class AtlasOrchestrationPatternsIT implements WithAssertions {
 
             // State machine for session lifecycle
             var sessionSm =
-                    new StateMachine<>(
+                    new StateMachine<SessionState, Object, SessionData>(
                             new SessionState.Initialized(),
                             SessionData.init(sessionId),
                             (state, event, data) -> {
@@ -467,10 +467,10 @@ class AtlasOrchestrationPatternsIT implements WithAssertions {
                             processed,
                             (Map<String, AtomicInteger> state, AtlasMsg msg) -> {
                                 switch (msg) {
-                                    case AtlasMsg.Sample _ -> state.get("Sample").incrementAndGet();
-                                    case AtlasMsg.SessionEvent _ -> state.get("SessionEvent").incrementAndGet();
-                                    case AtlasMsg.LapEvent _ -> state.get("LapEvent").incrementAndGet();
-                                    case AtlasMsg.StrategyCmd _ -> state.get("StrategyCmd").incrementAndGet();
+                                    case SampleMsg m -> state.get("Sample").incrementAndGet();
+                                    case SessionEventMsg m -> state.get("SessionEvent").incrementAndGet();
+                                    case LapEventMsg m -> state.get("LapEvent").incrementAndGet();
+                                    case StrategyCmdMsg m -> state.get("StrategyCmd").incrementAndGet();
                                 }
                                 return state;
                             });
@@ -478,11 +478,11 @@ class AtlasOrchestrationPatternsIT implements WithAssertions {
             var sessionId = SessionId.generate();
 
             // Send all message types
-            canonicalProcessor.tell(new AtlasMsg.Sample(
-                    sessionId, new ParameterId("P1"), new Timestamp(0), (short) 100, new Good()));
-            canonicalProcessor.tell(new AtlasMsg.SessionEvent(sessionId, new SessionState.GoLive()));
-            canonicalProcessor.tell(new AtlasMsg.LapEvent(sessionId, new LapNumber(1), new Timestamp(1000)));
-            canonicalProcessor.tell(new AtlasMsg.StrategyCmd(sessionId, new RaceState("test"), new CompletableFuture<>()));
+            canonicalProcessor.tell(new SampleMsg(
+                    sessionId, new Sample(new ParameterId("P1"), new Timestamp(0), (short) 100, new Good())));
+            canonicalProcessor.tell(new SessionEventMsg(sessionId, new SessionState.GoLive()));
+            canonicalProcessor.tell(new LapEventMsg(sessionId, new LapNumber(1), new Timestamp(1000)));
+            canonicalProcessor.tell(new StrategyCmdMsg(sessionId, new RaceState("test"), new CompletableFuture<>()));
 
             await().atMost(Duration.ofSeconds(2))
                     .until(() -> processed.get("Sample").get() == 1
@@ -499,20 +499,20 @@ class AtlasOrchestrationPatternsIT implements WithAssertions {
             var sessionId = SessionId.generate();
 
             java.util.function.Function<AtlasMsg, String> classifier = msg -> switch (msg) {
-                case AtlasMsg.Sample _ -> "sample";
-                case AtlasMsg.SessionEvent _ -> "session";
-                case AtlasMsg.LapEvent _ -> "lap";
-                case AtlasMsg.StrategyCmd _ -> "strategy";
+                case SampleMsg m -> "sample";
+                case SessionEventMsg m -> "session";
+                case LapEventMsg m -> "lap";
+                case StrategyCmdMsg m -> "strategy";
             };
 
-            assertThat(classifier.apply(new AtlasMsg.Sample(
-                    sessionId, new ParameterId("P"), new Timestamp(0), (short) 1, new Good())))
+            assertThat(classifier.apply(new SampleMsg(
+                    sessionId, new Sample(new ParameterId("P"), new Timestamp(0), (short) 1, new Good()))))
                     .isEqualTo("sample");
-            assertThat(classifier.apply(new AtlasMsg.SessionEvent(sessionId, new SessionState.GoLive())))
+            assertThat(classifier.apply(new SessionEventMsg(sessionId, new SessionState.GoLive())))
                     .isEqualTo("session");
-            assertThat(classifier.apply(new AtlasMsg.LapEvent(sessionId, new LapNumber(1), new Timestamp(0))))
+            assertThat(classifier.apply(new LapEventMsg(sessionId, new LapNumber(1), new Timestamp(0))))
                     .isEqualTo("lap");
-            assertThat(classifier.apply(new AtlasMsg.StrategyCmd(sessionId, new RaceState("x"), new CompletableFuture<>())))
+            assertThat(classifier.apply(new StrategyCmdMsg(sessionId, new RaceState("x"), new CompletableFuture<>())))
                     .isEqualTo("strategy");
         }
     }
@@ -552,26 +552,26 @@ class AtlasOrchestrationPatternsIT implements WithAssertions {
 
             var sagaManager = sup.supervise("saga", SagaState.init(sessionId), (SagaState s, AtlasMsg msg) -> {
                 switch (msg) {
-                    case AtlasMsg.Sample sample -> {
+                    case SampleMsg sample -> {
                         if (!s.active()) return s;
                         var newData = new HashMap<>(s.parameterData());
-                        newData.computeIfAbsent(sample.param(), k -> new ArrayList<>())
-                                .add(sample.rawValue());
+                        newData.computeIfAbsent(sample.sample().parameterId(), k -> new ArrayList<>())
+                                .add(sample.sample().rawValue());
                         bus.notify(msg);
                         return new SagaState(s.id(), s.state(), s.laps(), newData, s.active());
                     }
-                    case AtlasMsg.LapEvent lap -> {
+                    case LapEventMsg lap -> {
                         if (!s.active()) return s;
                         var newLaps = new ArrayList<>(s.laps());
                         newLaps.add(lap.lap());
                         bus.notify(msg);
                         return new SagaState(s.id(), s.state(), newLaps, s.parameterData(), s.active());
                     }
-                    case AtlasMsg.SessionEvent event -> {
+                    case SessionEventMsg event -> {
                         bus.notify(msg);
                         return new SagaState(s.id(), event.state(), s.laps(), s.parameterData(), s.active());
                     }
-                    case AtlasMsg.StrategyCmd cmd -> {
+                    case StrategyCmdMsg cmd -> {
                         bus.notify(msg);
                         cmd.replyTo().complete(new Recommendation("CONTINUE", 0.9));
                         return s;
@@ -580,28 +580,29 @@ class AtlasOrchestrationPatternsIT implements WithAssertions {
             });
 
             // Execute session lifecycle
-            sagaManager.tell(new AtlasMsg.SessionEvent(sessionId, new SessionState.Configured()));
-            sagaManager.tell(new AtlasMsg.SessionEvent(sessionId, new SessionState.GoLive()));
-            sagaManager.tell(new AtlasMsg.SessionEvent(sessionId, new SessionState.Recording()));
+            sagaManager.tell(new SessionEventMsg(sessionId, new SessionState.Configured()));
+            sagaManager.tell(new SessionEventMsg(sessionId, new SessionState.GoLive()));
+            sagaManager.tell(new SessionEventMsg(sessionId, new SessionState.Recording()));
 
             // Record samples
             for (int i = 0; i < 50; i++) {
-                sagaManager.tell(new AtlasMsg.Sample(
+                sagaManager.tell(new SampleMsg(
                         sessionId,
-                        new ParameterId("BRAKE_" + (i % 4)),
-                        new Timestamp(i),
-                        (short) (50 + i),
-                        new Good()));
+                        new Sample(
+                                new ParameterId("BRAKE_" + (i % 4)),
+                                new Timestamp(i),
+                                (short) (50 + i),
+                                new Good())));
             }
 
             // Record laps
             for (int i = 1; i <= 5; i++) {
-                sagaManager.tell(new AtlasMsg.LapEvent(sessionId, new LapNumber(i), new Timestamp(i * 1000)));
+                sagaManager.tell(new LapEventMsg(sessionId, new LapNumber(i), new Timestamp(i * 1000)));
             }
 
             // Strategy request
             var replyFuture = new CompletableFuture<Recommendation>();
-            sagaManager.tell(new AtlasMsg.StrategyCmd(sessionId, new RaceState("GREEN_FLAG"), replyFuture));
+            sagaManager.tell(new StrategyCmdMsg(sessionId, new RaceState("GREEN_FLAG"), replyFuture));
 
             // Expected bus count: 50 samples + 5 laps + 3 events (Configured, GoLive, Recording) + 1 strategy = 59
             final int expectedBusCount = 50 + 5 + 3 + 1;
@@ -611,7 +612,7 @@ class AtlasOrchestrationPatternsIT implements WithAssertions {
             var recommendation = replyFuture.get(2, TimeUnit.SECONDS);
             assertThat(recommendation.strategy()).isEqualTo("CONTINUE");
 
-            var finalState = sagaManager.ask(new AtlasMsg.SessionEvent(sessionId, new SessionState.Closed()))
+            var finalState = sagaManager.ask(new SessionEventMsg(sessionId, new SessionState.Closed()))
                     .get(2, TimeUnit.SECONDS);
             assertThat(finalState.laps()).hasSize(5);
             assertThat(finalState.parameterData()).hasSize(4); // 4 brake sensors

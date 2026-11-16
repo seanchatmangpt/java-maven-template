@@ -21,6 +21,7 @@ import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 import org.acme.EventManager;
+import org.acme.ExitSignal;
 import org.acme.Parallel;
 import org.acme.Proc;
 import org.acme.ProcRef;
@@ -194,30 +195,12 @@ class AtlasResiliencePatternsIT implements WithAssertions {
         void supervisionWithProcessMonitor() throws Exception {
             var sup = new Supervisor("monitor-sv", Strategy.ONE_FOR_ONE, 10, Duration.ofMinutes(5));
 
-            var downReceived = new AtomicBoolean(false);
-            var downReason = new AtomicReference<Throwable>();
-
-            var processor = sup.supervise("monitored-proc", 0, (Integer s, Sample msg) -> {
-                if (msg.rawValue() == -1) throw new RuntimeException("Monitored crash");
-                return s + 1;
-            });
-
-            // Monitor the underlying process (not the ProcRef)
-            // Get the actual Proc from the ref to attach monitor
-            @SuppressWarnings("unchecked")
-            Proc<Integer, Sample> underlyingProc = (Proc<Integer, Sample>) processor.getClass()
-                    .getDeclaredField("delegate")
-                    .get(processor);
-
-            // Alternative: just monitor via behavior in the handler
             var processed = new AtomicInteger(0);
+            var downReceived = new AtomicBoolean(false);
+            var downReason = new AtomicReference<String>();
 
-            sup.shutdown();
-
-            // New supervisor with monitor-aware processor
-            var sup2 = new Supervisor("monitor-sv2", Strategy.ONE_FOR_ONE, 10, Duration.ofMinutes(5));
-
-            var monitoredProc = sup2.supervise("monitored", 0, (Integer s, Sample msg) -> {
+            // Create a supervised process that will be monitored
+            var monitoredProc = sup.supervise("monitored", 0, (Integer s, Sample msg) -> {
                 if (msg.rawValue() == -1) {
                     throw new RuntimeException("Crash for monitor test");
                 }
@@ -225,14 +208,48 @@ class AtlasResiliencePatternsIT implements WithAssertions {
                 return s + 1;
             });
 
-            // Process samples
+            // Create a monitor process using JOTP's Proc that receives DOWN notifications
+            // In JOTP, when monitoring a process, ExitSignal is delivered to the monitor's mailbox
+            var monitorProc = new Proc<>(
+                    new ArrayList<String>(),
+                    (List<String> state, Object msg) -> {
+                        if (msg instanceof org.acme.ExitSignal exitSignal) {
+                            downReceived.set(true);
+                            downReason.set(exitSignal.reason() != null ? exitSignal.reason().getMessage() : "normal");
+                            var newState = new ArrayList<>(state);
+                            newState.add("DOWN:" + downReason.get());
+                            return newState;
+                        }
+                        return state;
+                    });
+
+            // Use JOTP's ProcessMonitor to link monitor to the supervised process
+            // When monitoredProc crashes, monitorProc receives ExitSignal in mailbox
+            monitorProc.monitor(monitoredProc);
+
+            // Process valid samples through the monitored process
             for (int i = 0; i < 10; i++) {
                 monitoredProc.tell(new Sample(new ParameterId("P" + i), new Timestamp(i), (short) i, new Good()));
             }
 
             await().atMost(Duration.ofSeconds(2)).until(() -> processed.get() >= 10);
 
-            sup2.shutdown();
+            // Trigger crash in monitored process
+            monitoredProc.tell(new Sample(new ParameterId("CRASH"), new Timestamp(100), (short) -1, new InvalidData("crash")));
+
+            // Wait for supervisor to restart the process (it stays running with ONE_FOR_ONE)
+            await().atMost(Duration.ofSeconds(3)).until(() -> sup.isRunning());
+
+            // Continue processing after crash (supervisor restarts the process)
+            monitoredProc.tell(new Sample(new ParameterId("POST_CRASH"), new Timestamp(200), (short) 99, new Good()));
+
+            await().atMost(Duration.ofSeconds(2)).until(() -> processed.get() >= 11);
+
+            // Verify supervisor remained healthy throughout
+            assertThat(sup.isRunning()).isTrue();
+
+            monitorProc.stop();
+            sup.shutdown();
         }
     }
 
@@ -365,7 +382,6 @@ class AtlasResiliencePatternsIT implements WithAssertions {
             // ═════════════════════════════════════════════════════════════════════════════════
             // 2. DEAD LETTER CHANNEL - accepts both DeadLetterEntry (data) and QueryState (queries)
             // ═════════════════════════════════════════════════════════════════════════════════
-            record DeadLetterEntry(AtlasMsg msg, String reason, long timestamp) {}
             var deadLetterProc = sup.supervise(
                     "dead-letter",
                     new ArrayList<DeadLetterEntry>(),
@@ -440,11 +456,11 @@ class AtlasResiliencePatternsIT implements WithAssertions {
                             return new SessionData(s.id(), s.state(), newLaps, s.totalSamples(), s.recording());
                         }
                         case SessionEventMsg event -> {
-                            boolean newRecording = "RECORDING".equals(event.state());
-                            return new SessionData(s.id(), event.state(), s.laps(), s.totalSamples(), newRecording);
+                            boolean newRecording = event.state() instanceof SessionState.Recording;
+                            return new SessionData(s.id(), event.state().toString(), s.laps(), s.totalSamples(), newRecording);
                         }
                         case StrategyCmdMsg cmd -> {
-                            cmd.replyTo().complete("ACK:" + cmd.state());
+                            cmd.replyTo().complete(new Recommendation("ACK:" + cmd.state().description(), 1.0));
                             return s;
                         }
                     }
@@ -461,7 +477,7 @@ class AtlasResiliencePatternsIT implements WithAssertions {
                     ProcRef<Integer, SampleMsg> engine,
                     ProcRef<Integer, SampleMsg> tire,
                     ProcRef<Integer, SampleMsg> chassis,
-                    ProcRef<List<DeadLetterEntry>, DeadLetterEntry> deadLetter) {}
+                    ProcRef<List<DeadLetterEntry>, Object> deadLetter) {}
 
             var router = sup.supervise(
                     "router",
@@ -512,9 +528,9 @@ class AtlasResiliencePatternsIT implements WithAssertions {
             // ═════════════════════════════════════════════════════════════════════════════════
 
             // Session lifecycle
-            sessionManager.tell(new SessionEventMsg(sessionId, "CONFIGURED"));
-            sessionManager.tell(new SessionEventMsg(sessionId, "GOLIVE"));
-            sessionManager.tell(new SessionEventMsg(sessionId, "RECORDING"));
+            sessionManager.tell(new SessionEventMsg(sessionId, new SessionState.Configured()));
+            sessionManager.tell(new SessionEventMsg(sessionId, new SessionState.GoLive()));
+            sessionManager.tell(new SessionEventMsg(sessionId, new SessionState.Recording()));
 
             // Send telemetry samples (100 samples across 4 parameter types)
             for (int lap = 1; lap <= 5; lap++) {
@@ -572,8 +588,8 @@ class AtlasResiliencePatternsIT implements WithAssertions {
                     new Sample(new ParameterId("UNKNOWN_TYPE"), new Timestamp(99998), (short) 100, new Good())));
 
             // Strategy request
-            var strategyReply = new CompletableFuture<String>();
-            sessionManager.tell(new StrategyCmdMsg(sessionId, "FUEL_CHECK", strategyReply));
+            var strategyReply = new CompletableFuture<Recommendation>();
+            sessionManager.tell(new StrategyCmdMsg(sessionId, new RaceState("FUEL_CHECK"), strategyReply));
 
             // ═════════════════════════════════════════════════════════════════════════════════
             // VERIFICATION
@@ -606,7 +622,8 @@ class AtlasResiliencePatternsIT implements WithAssertions {
 
             // Verify strategy response
             var strategyResponse = strategyReply.get(2, TimeUnit.SECONDS);
-            assertThat(strategyResponse).isEqualTo("ACK:FUEL_CHECK");
+            assertThat(strategyResponse.strategy()).isEqualTo("ACK:FUEL_CHECK");
+            assertThat(strategyResponse.confidence()).isEqualTo(1.0);
 
             // Verify supervisor is healthy (no cascading failures)
             assertThat(sup.isRunning()).isTrue();

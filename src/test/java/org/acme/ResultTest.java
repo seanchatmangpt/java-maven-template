@@ -377,11 +377,11 @@ class ResultTest implements WithAssertions {
         @DisplayName("validates and transforms number string")
         void validateAndTransformNumber() {
             // From Javadoc: chained operations without nested if-statements
-            Result<String, String> result = Result.of(() -> "  42  ")
+            String result = Result.<String, String>of(() -> "  42  ")
                     .map(String::strip)
                     .flatMap(s -> s.matches("\\d+")
-                            ? Result.ok(Integer.parseInt(s))
-                            : Result.err("not a number"))
+                            ? Result.<Integer, String>ok(Integer.parseInt(s))
+                            : Result.<Integer, String>err("not a number"))
                     .map(n -> n * 2)
                     .fold(
                             n -> "result=" + n,
@@ -394,11 +394,11 @@ class ResultTest implements WithAssertions {
         @Test
         @DisplayName("short-circuits on validation failure")
         void shortCircuitsOnValidationFailure() {
-            Result<String, String> result = Result.of(() -> "  abc  ")
+            String result = Result.<String, String>of(() -> "  abc  ")
                     .map(String::strip)
                     .flatMap(s -> s.matches("\\d+")
-                            ? Result.ok(Integer.parseInt(s))
-                            : Result.err("not a number"))
+                            ? Result.<Integer, String>ok(Integer.parseInt(s))
+                            : Result.<Integer, String>err("not a number"))
                     .map(n -> n * 2) // skipped
                     .fold(
                             n -> "result=" + n,
@@ -424,11 +424,11 @@ class ResultTest implements WithAssertions {
         void multiStepPipelineWithErrorRecovery() {
             record Order(String id, int quantity, double price) {}
 
-            Result<Order, String> pipeline = Result.of(() -> "order-123")
+            Result<Order, String> pipeline = Result.<String, String>of(() -> "order-123")
                     .map(id -> new Order(id, 10, 99.99))
                     .flatMap(order -> order.quantity() > 0
-                            ? Result.ok(order)
-                            : Result.err("invalid quantity"))
+                            ? Result.<Order, String>ok(order)
+                            : Result.<Order, String>err("invalid quantity"))
                     .map(order -> new Order(order.id(), order.quantity() * 2, order.price()));
 
             assertThat(pipeline.isSuccess()).isTrue();

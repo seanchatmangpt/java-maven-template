@@ -6,32 +6,19 @@ import static org.awaitility.Awaitility.await;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.UUID;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 import org.acme.EventManager;
-import org.acme.Parallel;
 import org.acme.Proc;
-import org.acme.ProcSys;
-import org.acme.StateMachine;
-import org.acme.StateMachine.Transition;
 import org.acme.Supervisor;
 import org.acme.Supervisor.Strategy;
-import org.acme.test.patterns.AtlasDomain.AnalysisResult;
-import org.acme.test.patterns.AtlasDomain.AtlasMsg;
 import org.acme.test.patterns.AtlasDomain.AtlasMsg.LapEventMsg;
-import org.acme.test.patterns.AtlasDomain.AtlasMsg.SampleMsg;
-import org.acme.test.patterns.AtlasDomain.AtlasMsg.SessionEventMsg;
 import org.acme.test.patterns.AtlasDomain.DataStatusType.Good;
 import org.acme.test.patterns.AtlasDomain.LapNumber;
 import org.acme.test.patterns.AtlasDomain.ParameterId;
@@ -136,11 +123,14 @@ class AtlasAllAPIsMessagePatternsIT implements WithAssertions {
                 static SampleStore initial() { return new SampleStore(new ArrayList<>()); }
             }
 
-            var store = new Proc<>(SampleStore.initial(), (SampleStore s, Sample msg) -> {
-                samplesProcessed.incrementAndGet();
-                var newList = new ArrayList<>(s.samples());
-                newList.add(msg);
-                return new SampleStore(newList);
+            var store = new Proc<>(SampleStore.initial(), (SampleStore s, Object msg) -> {
+                if (msg instanceof Sample sample) {
+                    samplesProcessed.incrementAndGet();
+                    var newList = new ArrayList<>(s.samples());
+                    newList.add(sample);
+                    return new SampleStore(newList);
+                }
+                return s; // QueryState.Full returns current state unchanged
             });
 
             // Connect bus to store
@@ -1002,9 +992,10 @@ class AtlasAllAPIsMessagePatternsIT implements WithAssertions {
                             newDisplays.computeIfAbsent(sid, k -> new ArrayList<>()).add(du.component());
                             yield new CorrelationState(s.samplesPerSession(), s.filesPerSession(), newDisplays);
                         }
+                        default -> s; // Unknown event type
                     };
                 }
-                yield s;
+                return s;
             });
 
             // Send correlated events from all three APIs

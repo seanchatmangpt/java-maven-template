@@ -95,7 +95,8 @@ class EnterpriseCompositionIT implements WithAssertions {
                 .set("server.host", "localhost")
                 .set("cache.enabled", true)
                 .set("timeout.seconds", 30L)
-                .set("rate", 1.5);
+                .set("rate", 1.5)
+                .build();
 
         assertThat(config.environment()).isEqualTo("production");
         assertThat(config.getInt("server.port", 0)).isEqualTo(8080);
@@ -442,7 +443,7 @@ class EnterpriseCompositionIT implements WithAssertions {
 
         // Gauge
         AtomicInteger gaugeValue = new AtomicInteger(42);
-        MetricsCollector.Gauge gauge = metrics.gauge("queue.depth", gaugeValue::get);
+        MetricsCollector.Gauge gauge = metrics.gauge("queue.depth", () -> (double) gaugeValue.get());
         assertThat(gauge.value()).isEqualTo(42.0);
 
         // Histogram
@@ -511,13 +512,13 @@ class EnterpriseCompositionIT implements WithAssertions {
     void healthCheckerShouldRunChecks() {
         HealthChecker checker = HealthChecker.builder()
                 .name("test-health")
-                .check("always-healthy", () -> true, Duration.ofSeconds(5))
-                .check("always-unhealthy", () -> false, Duration.ofSeconds(5))
-                .check("throwing", () -> { throw new RuntimeException("oops"); }, Duration.ofSeconds(5))
+                .check("always-healthy", (HealthChecker.SimpleCheck) () -> true, Duration.ofSeconds(5))
+                .check("always-unhealthy", (HealthChecker.SimpleCheck) () -> false, Duration.ofSeconds(5))
+                .check("throwing", (HealthChecker.SimpleCheck) () -> { throw new RuntimeException("oops"); }, Duration.ofSeconds(5))
                 .build();
 
         // Run all checks
-        HealthChecker.Status status = checker.check();
+        HealthChecker.Status status = checker.checkStatus();
 
         // Overall should be unhealthy (one check fails)
         assertThat(status.overall()).isEqualTo(HealthChecker.HealthStatus.UNHEALTHY);
@@ -542,7 +543,7 @@ class EnterpriseCompositionIT implements WithAssertions {
                         req -> CompletableFuture.completedFuture(ApiGateway.Response.ok("[]")))
                 .route("/api/orders", ApiGateway.Method.POST,
                         req -> CompletableFuture.completedFuture(ApiGateway.Response.created("/api/orders/123")))
-                .route("/api/health",
+                .route("/api/health", ApiGateway.Method.GET,
                         req -> CompletableFuture.completedFuture(ApiGateway.Response.ok("{\"status\":\"ok\"}")))
                 .build();
 
@@ -612,9 +613,9 @@ class EnterpriseCompositionIT implements WithAssertions {
     @DisplayName("CommandDispatcher: should dispatch commands to handlers")
     void commandDispatcherShouldDispatchCommands() {
         CommandDispatcher dispatcher = CommandDispatcher.create()
-                .register(CreateOrderCmd.class, cmd -> CommandDispatcher.CommandResult.ok(
-                        new OrderCreated(cmd.orderId, Instant.now())))
-                .register(AddItemCmd.class, cmd -> {
+                .register(CreateOrderCmd.class, (CommandDispatcher.Handler<CreateOrderCmd, OrderCreated>) cmd ->
+                        CommandDispatcher.CommandResult.ok(new OrderCreated(cmd.orderId, Instant.now())))
+                .register(AddItemCmd.class, (CommandDispatcher.Handler<AddItemCmd, ItemAdded>) cmd -> {
                     if (cmd.quantity < 0) {
                         return CommandDispatcher.CommandResult.err("Invalid quantity");
                     }
@@ -705,7 +706,16 @@ class EnterpriseCompositionIT implements WithAssertions {
                         this::handleProcessorMessage)
                 .infrastructure(messageBus)
                 .infrastructure(eventStore)
-                .healthCheck(healthChecker)
+                .healthCheck(new Application.HealthCheck() {
+                    @Override
+                    public boolean check() {
+                        return healthChecker.checkStatus().overall() == HealthChecker.HealthStatus.HEALTHY;
+                    }
+                    @Override
+                    public String name() {
+                        return healthChecker.name();
+                    }
+                })
                 .config(ApplicationConfig.create()
                         .environment("test")
                         .set("batch.size", 100)
@@ -764,14 +774,13 @@ class EnterpriseCompositionIT implements WithAssertions {
     }
 
     private IngressState handleIngress(IngressState state, IngressMsg msg) {
-        switch (msg) {
+        return switch (msg) {
             case IngressMsg.Ingest(var data) -> {
                 state.metrics.counter("ingress.received").increment();
                 state.bus.publish("telemetry.ingress", data);
-                return new IngressState(state.bus, state.metrics, state.processed + 1);
+                yield new IngressState(state.bus, state.metrics, state.processed + 1);
             }
-        }
-        return state;
+        };
     }
 
     // Event types
